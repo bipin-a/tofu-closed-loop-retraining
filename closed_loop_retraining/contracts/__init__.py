@@ -7,6 +7,7 @@ supporting imports such as ``contracts.Registry``.
 
 from closed_loop_retraining.contracts.gate import (
     EvaluationMetrics,
+    EvaluationRecipe,
     FeedbackQualityPanel,
     GateDecision,
     GateReport,
@@ -29,6 +30,7 @@ __all__ = [
     "CandidateEntry",
     "CandidateManifest",
     "CandidateStatus",
+    "EvaluationRecipe",
     "EvaluationMetrics",
     "FeedbackQualityPanel",
     "FeedbackTrainingDecision",

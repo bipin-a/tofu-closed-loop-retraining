@@ -35,15 +35,22 @@ class HoldoutEvaluation(BaseModel):
     challenger: dict[str, Any]
 
 
-class FeedbackQualityPanel(BaseModel):
-    """Feedback and drift signals included with the gate decision."""
+class EvaluationRecipe(BaseModel):
+    """How the gate holdout was selected."""
 
-    signals: dict[str, Any]
-    fraud_stream: dict[str, Any]
-    legit_stream: dict[str, Any]
-    disagreement_route: dict[str, Any]
-    drift_proxies: dict[str, Any]
-    note: str
+    evaluation_data: str
+    holdout_selection: str
+    split_policy: dict[str, Any]
+
+
+class FeedbackQualityPanel(BaseModel):
+    """Small feedback summary included with the gate decision."""
+
+    status: str
+    reason: str
+    audit_recommended: bool
+    coverage: float
+    unclear_rate: float
 
 
 class GateReport(BaseModel):
@@ -55,7 +62,7 @@ class GateReport(BaseModel):
     reasons: list[str]
     threshold: float
     fraud_catch_lift: int
+    evaluation_recipe: EvaluationRecipe
     holdout_evaluation: HoldoutEvaluation
     feedback_quality_panel: FeedbackQualityPanel
-    production_watchlist: dict[str, Any]
     generated_at: str
