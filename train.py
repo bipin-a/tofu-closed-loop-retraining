@@ -3,10 +3,12 @@ Trains the job-applicant-fraud model.
 
 Usage:
     python train.py
+    python train.py --data data/applications_v2.csv --output candidate_v2.pkl
 
 Outputs a pickle to models/model.pkl. To deploy, manually copy this file
 to the prod artifact location and update registry.json by hand.
 """
+import argparse
 import pickle
 from pathlib import Path
 
@@ -29,7 +31,23 @@ FEATURES = [
 
 
 def main():
-    df = pd.read_csv(DATA_PATH)
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--data",
+        default=DATA_PATH,
+        help="training CSV path (default: data/applications_v1.csv)",
+    )
+    parser.add_argument(
+        "--output",
+        default=MODEL_PATH,
+        help="model output path (default: models/model.pkl)",
+    )
+    args = parser.parse_args()
+
+    data_path = Path(args.data)
+    output_path = Path(args.output)
+
+    df = pd.read_csv(data_path)
     X = df[FEATURES]
     y = df["label"]
 
@@ -38,12 +56,12 @@ def main():
 
     preds = model.predict(X)
     accuracy = (preds == y).mean()
-    print(f"Accuracy: {accuracy:.4f}")
+    print(f"Accuracy on {data_path}: {accuracy:.4f}")
 
-    MODEL_PATH.parent.mkdir(exist_ok=True)
-    with open(MODEL_PATH, "wb") as f:
+    output_path.parent.mkdir(exist_ok=True)
+    with open(output_path, "wb") as f:
         pickle.dump(model, f)
-    print(f"Saved model to {MODEL_PATH}")
+    print(f"Saved model to {output_path}")
 
 
 if __name__ == "__main__":
