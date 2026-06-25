@@ -1,0 +1,48 @@
+[project]
+name = "tofu-closed-loop-retraining"
+version = "0.1.0"
+description = "Local closed-loop retraining challenge for a job-application fraud model."
+readme = "README.md"
+requires-python = ">=3.10,<3.11"
+dependencies = [
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "pydantic>=2",
+    "scikit-learn>=1.3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["closed_loop_retraining", "closed_loop_retraining.contracts"]
+py-modules = [
+    "generate_data",
+    "predict",
+    "promote",
+    "simulate_production",
+    "train",
+    "train_candidate",
+    "run_gate",
+    "activate",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+extend-exclude = [
+    "generate_data.py",
+    "promote.py",
+    "simulate_production.py",
+    "train.py",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

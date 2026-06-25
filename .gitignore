@@ -1,3 +1,9 @@
 env
+.venv
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+models/candidates/
 RUBRIC.md
 DESIGN_DOC.md
