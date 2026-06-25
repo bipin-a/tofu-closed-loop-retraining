@@ -31,9 +31,13 @@ def split_policy() -> dict:
     }
 
 
-def build_training_snapshot(v1: pd.DataFrame, v2_train: pd.DataFrame) -> pd.DataFrame:
-    """Train on the original snapshot plus v2 rows not reserved for the gate."""
-    return pd.concat([v1, v2_train], ignore_index=True)
+def build_training_snapshot(
+    base: pd.DataFrame | None,
+    refresh_train: pd.DataFrame,
+) -> pd.DataFrame:
+    """Train on optional base data plus refresh rows not reserved for the gate."""
+    frames = [refresh_train] if base is None else [base, refresh_train]
+    return pd.concat(frames, ignore_index=True)
 
 
 def frame_hash(df: pd.DataFrame) -> str:

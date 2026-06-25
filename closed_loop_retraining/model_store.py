@@ -3,7 +3,7 @@
 import json
 import pickle
 import warnings
-from datetime import date
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -26,8 +26,9 @@ def candidate_dir(version: str) -> Path:
     return config.CANDIDATES_DIR / version
 
 
-def default_version() -> str:
-    return f"challenger_{date.today():%Y_%m_%d}"
+def timestamped_version(prefix: str = "challenger") -> str:
+    """Return a sortable candidate version with a UTC timestamp suffix."""
+    return f"{prefix}_{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
 
 
 def write_json(path: Path, data: BaseModel | dict[str, Any]) -> None:

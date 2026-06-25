@@ -31,3 +31,15 @@ def test_base_snapshot_combines_v1_with_v2_train_only():
     assert len(snapshot) + len(v2_holdout) == len(v1) + len(v2)
     shuffled = snapshot.sample(frac=1, random_state=7)
     assert splits.frame_hash(snapshot) == splits.frame_hash(shuffled)
+
+
+def test_training_snapshot_can_exclude_base_data():
+    v2 = pd.read_csv(config.APPLICATIONS_V2)
+    v2_train, _ = splits.split_train_holdout(v2)
+
+    snapshot = splits.build_training_snapshot(None, v2_train)
+
+    assert len(snapshot) == len(v2_train)
+    assert snapshot[config.FEATURES + [config.LABEL]].equals(
+        v2_train[config.FEATURES + [config.LABEL]]
+    )
