@@ -12,6 +12,11 @@ _Walkthrough video: **<add Loom/Drive/YouTube link here>**_
 ## Run It
 
 ```bash
+# Recommended
+uv sync --extra dev
+uv run pytest -q
+
+# Fallback if you do not use uv
 python -m pip install -e ".[dev]"
 python -m pytest -q
 ```
@@ -19,29 +24,31 @@ python -m pytest -q
 Visible demo, mutates local `registry.json` and writes `models/candidates/...`:
 
 ```bash
-./demo_flow.sh
+uv run bash demo_flow.sh
+# or, inside an activated environment:
+# ./demo_flow.sh
 ```
 
 Non-mutating smoke test of the same CLI paths:
 
 ```bash
-python -m pytest tests/test_cli_smoke.py -q
+uv run pytest tests/test_cli_smoke.py -q
 ```
 
 Manual path:
 
 ```bash
-python train_candidate.py \
+uv run python train_candidate.py \
   --version-prefix demo_candidate \
   --feedback-policy train-with-warnings
 
 VERSION=<printed_version>
 
 jq '.training_snapshot, .feedback_training' models/candidates/$VERSION/manifest.json
-python run_gate.py --version $VERSION
+uv run python run_gate.py --version $VERSION
 jq '.decision, .reasons, .holdout_evaluation' models/candidates/$VERSION/gate_report.json
-python activate.py --version $VERSION
-python predict.py
+uv run python activate.py --version $VERSION
+uv run python predict.py
 ```
 
 On the checked-in data, activation should refuse because the gate returns
