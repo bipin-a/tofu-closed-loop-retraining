@@ -34,6 +34,52 @@ def join_feedback(predictions: pd.DataFrame, feedback: pd.DataFrame):
     return usable, n_unclear
 
 
+def build_feedback_training_rows(
+    predictions: pd.DataFrame,
+    feedback: pd.DataFrame,
+    feature_columns: list[str],
+    label_column: str,
+    rows_to_exclude: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Convert eligible feedback into model-ready rows.
+
+    The synthetic prediction log has no applicant or event key that is shared
+    with the labeled training CSVs. To protect the gate holdout and avoid
+    duplicate training rows, the local slice uses a feature-row anti-join
+    against rows already represented in training or evaluation.
+    """
+    usable, _ = join_feedback(predictions, feedback)
+    if usable.empty:
+        return pd.DataFrame(columns=feature_columns + [label_column])
+
+    rows = usable[feature_columns].copy()
+    rows[label_column] = usable["feedback_label"].astype(int)
+    rows = rows[feature_columns + [label_column]]
+
+    if rows_to_exclude is not None:
+        rows = _drop_feature_matches(rows, rows_to_exclude, feature_columns)
+
+    return rows.drop_duplicates(subset=feature_columns, keep="last").reset_index(drop=True)
+
+
+def _drop_feature_matches(
+    rows: pd.DataFrame,
+    rows_to_exclude: pd.DataFrame,
+    feature_columns: list[str],
+) -> pd.DataFrame:
+    if rows.empty or rows_to_exclude.empty:
+        return rows
+
+    represented = rows_to_exclude[feature_columns].drop_duplicates()
+    marker = "__excluded_feature_match"
+    marked = rows.merge(
+        represented.assign(**{marker: True}),
+        on=feature_columns,
+        how="left",
+    )
+    return marked[marked[marker].isna()].drop(columns=[marker])
+
+
 def _rate(count: int | float, total: int) -> float:
     return float(count / total) if total else 0.0
 
