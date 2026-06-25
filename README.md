@@ -1,258 +1,344 @@
-# Closed-Loop Model Retraining — Champion/Challenger Slice
+# Closed-Loop Model Retraining - Champion/Challenger Slice
 
 A small, local champion/challenger slice for the job-application fraud model.
-The point is not to build a platform or maximize model performance; it is to
-prove one safety property end-to-end:
+The goal is not to build a platform or chase leaderboard performance. The goal
+is to prove one safety property end to end:
 
-> A new model can be trained and evaluated without silently replacing
-> production, and it only becomes eligible to serve if it passes a
-> **business-risk** gate.
+> A challenger can be trained, registered, evaluated, and reviewed without
+> silently replacing the active model. The active pointer moves only through an
+> explicit activation step after the promotion gate approves it.
 
-The design north star is the stage-1 design doc in `design/`.
-This repo builds a deliberately small slice of it: train a challenger, register
-it as a candidate bundle, evaluate it on a clean holdout, judge it with a
-defensible gate, and only move the active pointer through an explicit, separate
-step.
-
-This is intentionally **not** an automated controller. There is no scheduler,
-daemon, deployment system, or self-triggering retrain loop. The local CLIs model
-the steps that a production orchestrator would run, while keeping the challenge
-surface focused on the registry contract, gate logic, and serving handoff.
+This implementation is intentionally local: files, JSON, and simple CLIs. That
+keeps the challenge focused on the retraining contract, the gate decision, and
+the handoff to serving.
 
 _Walkthrough video: **<add Loom/Drive/YouTube link here>**_
 
 ---
 
-## What changed from the starter, and why
-
-| Starter (status quo) | This slice | Why |
-|---|---|---|
-| `train.py` overwrites `models/model.pkl` | `train_candidate.py` writes a **candidate bundle**; champion untouched | Training must not silently change production |
-| `promote.py` compares **in-sample accuracy on v1** | `run_gate.py` applies a **business-risk gate** on a clean v2 holdout | Accuracy on training data hides the cost of blocking real applicants |
-| `predict.py` hardcodes `THRESHOLD = 0.5` | reads threshold from the **active bundle metadata** | Serving policy belongs with the model, not in code |
-| `registry.json` = partial active pointer; `simulate_production.py` bypasses it | lightweight **index**: active + candidate status + bundle paths | Need one source of truth for active artifact, candidate state, and evidence paths |
-| `predictions.csv` / `feedback.csv` unused | **blind feedback quality panel** consumes them | Feedback is evidence, but it must earn its role |
-| no tests | focused gate + feedback + activation tests | The gate is the piece to scrutinize |
-
-The naive `train.py` / `promote.py` are left in place as the "before" reference.
-
----
-
-## Setup
+## Quickstart
 
 ```bash
-pyenv local 3.10.16          # or any Python 3.10
-python -m pip install -e ".[dev]"   # installs numpy/pandas/scikit-learn + pytest
-```
-
-## Run the manual flow
-
-```bash
-# 1. Train + register a challenger. Writes models/candidates/<version>/ and adds a
-#    registry candidate. models/model.pkl and the active pointer are NOT touched.
-python train_candidate.py --version-prefix challenger
-
-# 2. Gate it: re-score champion + challenger on the same v2 holdout, apply the
-#    business gate, write gate_report.json, set the candidate's status.
-python run_gate.py \
-  --version challenger_2026_06_24 \
-  --evaluation-data data/applications_v2.csv
-#   -> writes models/candidates/<version>/gate_report.json
-
-# 3. Try to activate it. Only promotion_eligible candidates can move the pointer:
-python activate.py --version challenger_2026_06_24
-
-# 4. Serve with the active model (reads artifact + threshold from the registry):
-python predict.py
-
-# 5. Tests
+python -m pip install -e ".[dev]"
 python -m pytest -q
 ```
 
-Generated bundles (`models/candidates/`) are gitignored; `registry.json` is
-committed in its clean champion-only state and the demo run repopulates it.
-Observed results from this dataset are documented separately in
-`evidence/local_run_findings.md`.
+Run the visible demo flow against your working tree:
 
----
-
-## The promotion gate (the part to scrutinize)
-
-`closed_loop_retraining/gate.py` is pure decision logic over metric dicts, so it is readable
-and unit-testable. It asks "is the candidate **safely and meaningfully** better?",
-not "is it a little better?". The checks are **ordered** — blocking too many
-legit applicants is a hard reject before extra fraud catches are considered:
-
-1. **Legit-applicant blocking limit** — the challenger may block at most 0.5
-   percentage points more legit traffic, and at most 5 additional legit
-   applicants, compared with the champion. Blocking legitimate applicants is the
-   high-harm error in this domain, so it gates first. The raw count matters
-   because on this near-separable data the rate moves one applicant at a time.
-2. **Feedback-audit pause** — if production-visible feedback quality flags are
-   raised, the report records the model metrics but keeps the champion until the
-   feedback stream is audited.
-3. **Extra fraud cases caught** — within the guardrails, require a meaningful
-   increase in caught fraud before promotion; smaller gains are
-   `TIE_KEEP_CHAMPION`. We do not churn production on small changes.
-
-Decision is one of `REJECT` / `TIE_KEEP_CHAMPION` / `PROMOTION_ELIGIBLE`, each with
-written reasons in `gate_report.json`.
-
-The normal local run outcome is intentionally kept in `evidence/`, not in the
-design notes. The gate policy is set in code first; `gate_report.json` records how
-one candidate performed against that policy.
-
-The local thresholds in `gate.py` are simple review knobs, not calibrated
-production policy.
-
----
-
-## Feedback: used, but not blindly trusted
-
-`closed_loop_retraining/feedback.py` joins `predictions.csv` + `feedback.csv` (drops `unclear`,
-maps `fraud→1` / `legit→0`) and runs a **blind** quality panel — it uses only
-fields production would actually have (score, decision, verdict, coverage, unclear
-rate, timestamps), never the hidden `applications_v2` labels.
-
-On this data the panel sees:
-
-- model block rate **3.58%**, but feedback fraud rate **7.93%** →
-  `positive_rate_ratio` **2.21×**
-- **51.7%** of fraud verdicts are on applications the model scored `< 0.10`
-  (confident disagreement, far from the boundary)
-- usable rows **1829 ≥ 500** → `volume_ready: true`
-
-So the **fraud/recall stream is suspicious** and is **withheld from training and
-from any recall-improvement claim** while unresolved, and routed to audit
-(`feedback_training_used: false` in the manifest). **Volume is not quality** — the
-volume check passes while quality still withholds the stream. The **legit/FPR**
-stream stays usable as an over-blocking check that can *pause/block* a promotion.
-**Feedback can never promote a candidate by itself.**
-
-The panel also **routes** the disagreement: confident disagreement far from the
-boundary is the label/process-noise signature (`labels_suspect`), even though real
-covariate drift is present — the disagreement *location*, not drift, is the
-dominant signal. It records the route and recommends audit; it does not claim to
-prove who is wrong.
-
-> Offline check (study only, **not** part of the running system): matching those
-> 145 fraud verdicts back to the clean v2 labels shows 75 are actually legit — and
-> they are exactly the 75 confident-disagreement rows. The curtain confirms the
-> blind panel's call without the panel ever peeking.
-
----
-
-## Bundles and registry
-
-```
-models/candidates/challenger_2026_06_24/
-  model.joblib       # trained sklearn artifact
-  manifest.json      # recipe: model type, hyperparameters, feature list,
-                     # schema_version/preprocessor_version, split policy (+ its
-                     # stratified-random limitation), data hash, threshold,
-                     # feedback-training decision + documented merge path
-  gate_report.json   # evaluation recipe, decision + reasons, raw TP/FP/TN/FN,
-                     # FPR/recall, report-only segments, feedback-quality summary
-registry.json        # lightweight index: active pointer (version, artifact,
-                     # threshold) + candidates (status, manifest/report paths)
+```bash
+./demo_flow.sh
 ```
 
-The registry stays small; the detailed truth lives in the bundle.
+The demo creates candidate folders under `models/candidates/` and updates
+`registry.json`. It prints every command it runs and the paths it persists.
+Generated candidates are gitignored.
 
----
+For a non-mutating regression test of the same CLI scenarios, run:
 
-## How a candidate reaches serving
-
-```
-train_candidate.py        run_gate.py                 activate.py
-   creates bundle  ─────▶  sets status:        ─────▶  ONLY if promotion_eligible:
-   status=candidate        rejected /                  move active pointer to the
-   (pointer unchanged)     tie_keep_champion /         bundle + record rollback
-                           promotion_eligible          metadata (prev version/
-                           (pointer unchanged)         artifact, gate report, ts)
+```bash
+python -m pytest tests/test_cli_smoke.py -q
 ```
 
-- Training and gating **never** move the active pointer — only `activate.py` does,
-  and only for a `promotion_eligible` candidate.
-- **Rollback** (`activate.py --rollback`) is a pointer swap back to the previous
-  bundle recorded at activation, restoring the model **and** its threshold.
-  Rollback restores serving behavior; it does not undo decisions already made — a
-  remediation queue is production work (Submission C), out of scope here.
-- On this data nothing activates (every candidate ties), which is the correct
-  outcome. The activation/rollback **mechanics** are proven in `test_activate.py`
-  with a constructed eligible candidate, and the live CLI path
-  (`activate → predict → rollback`) is shown in the walkthrough.
+That test copies the repo to a temp directory before running the CLIs.
 
 ---
 
-## Production monitoring notes
+## Manual Flow
 
-This slice does not build monitoring infrastructure. These are the concrete
-signals I would wire up around this model in production:
+```bash
+# 1. Train and register a challenger. This does not touch models/model.pkl or
+#    the active pointer.
+python train_candidate.py \
+  --version-prefix demo_candidate \
+  --base-data data/applications_v1.csv \
+  --refresh-data data/applications_v2.csv \
+  --feedback-policy train-with-warnings
 
-- **Decision/block rate** (~3.4–3.6%). The champion blocks 3.58%; alert on a
-  material shift either way — a jump means new over-blocking, a drop means missed
-  fraud.
-- **`is_vpn_or_proxy` slice FPR.** The v1→v2 drift roughly doubled legit VPN usage
-  (6%→14% overall; ~5%→12% among legit). This is the slice most at risk of
-  over-blocking legitimate remote/privacy-conscious applicants — watch its FPR
-  specifically, not just aggregate.
-- **Feedback-pipeline health.** Coverage (31.8%), unclear rate (4.0%), and label
-  latency (median 17d, 7–30d range). Alert if coverage drops or latency rises —
-  partial feedback failure is more dangerous than an outage because it looks like
-  real data. The `positive_rate_ratio` / confident-disagreement signals are
-  already degraded here, so the fraud/recall stream is on audit hold.
-- **Feature drift.** `application_completion_seconds` already shows PSI **0.4**
-  (mean 729s→1031s) — that feature has genuinely shifted and should be watched;
-  the rest are stable (PSI < 0.01).
-- **Score distribution.** Near-separable (scores pile at 0 and 1), so a KS test on
-  the score distribution is a sensitive early-warning signal for model/feature
-  breakage.
+# Copy the printed version.
+VERSION=demo_candidate_20260625TXXXXXXZ
 
-Promotion is anchored on the clean holdout, not these signals; feedback signals
-can only **pause/block**, never promote.
+# 2. Inspect what was persisted with the candidate.
+jq '.training_snapshot, .feedback_training' \
+  models/candidates/$VERSION/manifest.json
 
----
+# 3. Evaluate champion vs challenger and write the gate report.
+python run_gate.py --version $VERSION
 
-## Deliberate simplifications from Submission C
+jq '.decision, .reasons, .holdout_evaluation, .feedback_quality_panel' \
+  models/candidates/$VERSION/gate_report.json
 
-Stated honestly so they can be defended rather than discovered:
+# 4. Try activation. On the checked-in data this should refuse because the gate
+#    returns TIE_KEEP_CHAMPION, not PROMOTION_ELIGIBLE.
+python activate.py --version $VERSION
 
-- **Reference set = clean v2 holdout analog.** Not separately audited, curated, or
-  refreshed on a cadence. Production needs a real, refreshed reference set.
-- **Split = label-stratified random.** The synthetic CSVs have no applicant /
-  employer / device / campaign / source / timestamp keys, so grouped/time-aware
-  splitting isn't possible here; production needs it to prevent leakage.
-- **Segments are report-only.** No product segments exist in the data; the report
-  includes `is_vpn_or_proxy` as a local segment, but it is not a promotion
-  blocker. Production would use region/source/reviewer-queue/employer segments.
-- **No production watchlist or drift gate.** Decision-rate drift, score drift,
-  PSI-style feature drift, shadow checks, and post-activation monitoring are
-  called out in the design doc but intentionally kept out of this local slice.
-- **Threshold fixed at 0.5** (no recalibration or per-model threshold selection);
-  **calibration not computed**.
-- **Decision-coupled feedback bias is not exercised** — the synthetic feedback is
-  sampled at a flat ~40% independent of the model's decision, so it shows
-  delayed/noisy feedback, not the production loop where the model shapes which
-  labels arrive. Production mitigations: random audits, review bands, slice-level
-  coverage monitoring, reference-set anchoring.
-- **No automated closed-loop controller.** `train_candidate.py`, `run_gate.py`,
-  and `activate.py` are explicit local steps. Production would add a scheduler,
-  mature-label trigger policy, run state, approval policy, deployment/reload path,
-  and post-activation monitoring.
-- **Not built (documented in the design doc):** monitoring/alerting infra, shadow
-  + canary rollout, feature store, remediation queue, experiment tracker.
+# 5. Serve with the active model and threshold from registry.json.
+python predict.py
+```
+
+Feedback policy options for training:
+
+```bash
+--feedback-policy strict              # quality flags withhold feedback rows
+--feedback-policy train-with-warnings # append usable feedback, surface warnings
+--feedback-policy disabled            # skip predictions.csv and feedback.csv
+--no-feedback                         # alias for disabled
+--no-base-data                        # train on applications_v2.csv:train only
+```
 
 ---
 
-## Tests (`python -m pytest -q` → 10 passed)
+## What Changed From The Starter
 
-- **Gate** (`tests/test_gate.py`): higher-recall-but-FPR-breach → REJECT;
-  tiny lift → TIE; clear lift within guardrails → PROMOTION_ELIGIBLE; feedback
-  audit pause → TIE.
-- **Feedback** (`tests/test_feedback.py`): volume passes while the suspicious
-  fraud/recall stream is withheld; `unclear` dropped and labels mapped; confident
-  disagreement routes to `labels_suspect`.
-- **Activation** (`tests/test_activate.py`): only a promotion-eligible candidate
-  moves the pointer; activation records rollback metadata; rollback restores the
-  previous active bundle.
+| Starter status quo | This slice | Why |
+|---|---|---|
+| `train.py` overwrites `models/model.pkl` | `train_candidate.py` writes `models/candidates/<version>/model.joblib` | Training must not silently change serving |
+| No candidate manifest | `manifest.json` records features, recipe, split policy, data hash, threshold, and feedback decision | Reviewers need reproducible evidence for what trained the model |
+| `promote.py` compares in-sample accuracy | `run_gate.py` evaluates champion and challenger on the same v2 holdout and applies a business-risk gate | Accuracy hides the cost of blocking legitimate applicants |
+| `registry.json` only points at the active model | Registry tracks active pointer plus candidate status and evidence paths | The release path needs one local source of truth |
+| `predict.py` hardcodes threshold | `predict.py` reads active artifact and threshold through `model_store.load_active_model()` | Serving policy belongs with the active model metadata |
+| `predictions.csv` and `feedback.csv` are unused | Feedback is joined, quality-checked, optionally appended, and surfaced in manifests/reports | Closed-loop retraining should use feedback, but not blindly |
+| No tests | Focused gate, feedback, activation, serving, and CLI tests | The gate and release guard are the parts to scrutinize |
+
+The original starter scripts are left in place as a before-reference. The new
+local workflow uses `train_candidate.py`, `run_gate.py`, `activate.py`, and
+`predict.py`.
+
+---
+
+## Training And Registration
+
+`train_candidate.py` creates a timestamped candidate version, trains a logistic
+regression challenger, writes a candidate bundle, and registers it without moving
+the active pointer.
+
+Default training snapshot:
+
+```text
+data/applications_v1.csv
++ data/applications_v2.csv:train
++ eligible feedback rows, depending on --feedback-policy
+```
+
+`data/applications_v2.csv` is split deterministically into train and holdout.
+The holdout is reserved for the gate.
+
+Each candidate writes:
+
+```text
+models/candidates/<version>/
+  model.joblib
+  manifest.json
+```
+
+The manifest records:
+
+- feature list and model recipe
+- training sources
+- excluded holdout rows
+- training row count
+- feedback rows added
+- split policy and its local limitation
+- data hash
+- threshold
+- feedback training decision
+
+---
+
+## Feedback Handling
+
+`closed_loop_retraining/feedback.py` joins `predictions.csv` and `feedback.csv`
+by `prediction_id`, drops `unclear`, maps `fraud -> 1` and `legit -> 0`, and
+summarizes quality using production-visible fields only.
+
+The current checked-in feedback has enough volume, but it also has warning
+signals:
+
+```text
+usable feedback rows: 1829
+model block rate:     3.58%
+feedback fraud rate:  7.93%
+positive-rate ratio:  2.21x
+low-score fraud rows: 75
+```
+
+Those warnings are ambiguous. They might mean noisy review labels, or they might
+mean the champion missed fraud. The implementation makes that tradeoff explicit
+with policy modes:
+
+- `strict`: withhold all feedback rows when quality flags fire.
+- `train-with-warnings`: remove `unclear`, exclude holdout feature matches,
+  append usable feedback rows, and record that audit is still recommended.
+- `disabled`: do not read or use the feedback files.
+
+For the demo path, `train-with-warnings` is the clearest closed-loop behavior:
+feedback can train a challenger, but it does not promote the challenger by
+itself. Promotion remains anchored on the holdout gate.
+
+---
+
+## Promotion Gate
+
+The gate is in `closed_loop_retraining/gate.py`. It is pure decision logic over
+champion/challenger metrics so it is easy to read and test.
+
+It does not promote on accuracy. It asks whether the challenger improves the
+fraud-catching outcome while preserving the business risk target:
+
+1. **Legit-applicant blocking guardrail.** Reject if the challenger blocks too
+   many additional legitimate applicants. In this domain, false positives are
+   the customer-harm error, so this check runs first.
+2. **Feedback quality pause.** If feedback quality flags need audit, record the
+   holdout metrics but keep the champion until review. Feedback can pause or
+   block; it cannot promote by itself.
+3. **Meaningful fraud-catch lift.** Within guardrails, require enough additional
+   true positives before declaring `PROMOTION_ELIGIBLE`. Tiny lift is treated as
+   `TIE_KEEP_CHAMPION` to avoid churn.
+
+Gate outputs:
+
+```text
+REJECT
+TIE_KEEP_CHAMPION
+PROMOTION_ELIGIBLE
+```
+
+`run_gate.py` persists:
+
+```text
+models/candidates/<version>/gate_report.json
+```
+
+and updates the candidate status in `registry.json`.
+
+On the current data, a feedback-trained challenger typically catches only one
+extra fraud case on the holdout and feedback quality still needs audit, so the
+correct local result is:
+
+```text
+TIE_KEEP_CHAMPION
+```
+
+---
+
+## Activation And Serving
+
+Training and gating never move the active pointer. Only `activate.py` can do
+that, and only for a candidate whose registry status is `promotion_eligible`.
+
+```bash
+python activate.py --version $VERSION
+```
+
+If the gate returned `tie_keep_champion`, activation refuses:
+
+```text
+refused: candidate '<version>' has status 'tie_keep_champion'; only a promotion_eligible candidate can be activated
+```
+
+If a candidate is eligible, activation updates `registry.active` to point at:
+
+```text
+models/candidates/<version>/model.joblib
+```
+
+and stores the previous active pointer in `rollback_to`.
+
+Rollback is a pointer restore:
+
+```bash
+python activate.py --rollback
+```
+
+`predict.py` uses the active pointer through `model_store.load_active_model()` and
+uses the active threshold from `registry.json`.
+
+---
+
+## Production Monitoring Notes
+
+This repo does not build monitoring infrastructure. For this model, I would
+monitor:
+
+- **Decision/block rate.** The champion blocks about 3.6%. A material jump means
+  possible over-blocking; a drop means possible missed fraud.
+- **False-positive slices.** `is_vpn_or_proxy` is the important local slice
+  because VPN usage drifts upward in v2 and can affect legitimate remote or
+  privacy-conscious applicants.
+- **Feedback pipeline health.** Coverage, unclear rate, and label latency. In
+  the checked-in data, coverage is about 31.8%, unclear is about 4.0%, and median
+  latency is 17 days.
+- **Feedback disagreement.** Positive-rate ratio and fraud verdicts on very low
+  model scores. These are currently warning signals and should trigger audit.
+- **Feature drift.** `application_completion_seconds` shifts materially from v1
+  to v2; most other features are stable.
+- **Score and decision distribution.** The model is near-separable, so score
+  distribution shifts are useful early indicators of schema or traffic changes.
+
+In production, these signals would pause retraining, block promotion, or trigger
+rollback depending on severity. They are intentionally documented here rather
+than implemented as monitoring infrastructure.
+
+---
+
+## Deliberate Out Of Scope Choices
+
+These are intentional simplifications for the local challenge:
+
+- No scheduler, daemon, queue, or orchestration framework.
+- No deployment, shadow serving, or canary rollout infrastructure.
+- No monitoring or alerting infrastructure; only concrete monitoring guidance.
+- No force-promotion CLI. Activation is deliberately gated by registry status.
+- No threshold recalibration. The local slice keeps the starter threshold policy
+  and records it with the model.
+- No grouped or time-aware split. The synthetic labeled CSVs do not include
+  applicant, employer, device, campaign, source, or event timestamp keys needed
+  for that split.
+- No production-grade feedback bias correction. The local implementation can
+  append mature feedback rows and surface warnings, but promotion stays anchored
+  to the holdout gate.
+- No broad test matrix. Tests focus on the gate, feedback policy, activation
+  guard, serving threshold, and documented CLI flow.
+
+---
+
+## Defense Notes For The Walkthrough
+
+Questions I expect:
+
+- **Why not accuracy?** Accuracy hides the business cost of blocking legitimate
+  applicants. The gate checks false positives first, then requires meaningful
+  fraud-catch lift.
+- **Why can feedback train but not promote?** Feedback is fresh but can be noisy
+  and shaped by the current system. It can improve a challenger, but promotion
+  still needs holdout evidence and guardrails.
+- **Why does activation refuse the demo candidate?** The gate returns
+  `TIE_KEEP_CHAMPION`; the candidate is not `promotion_eligible`, so the release
+  guard blocks the active pointer move.
+- **Why `train-with-warnings`?** The warning signals may be label noise or true
+  champion misses. The policy lets feedback train a challenger while preserving
+  audit visibility and gate control.
+- **Why local JSON/files?** The prompt asks not to build infrastructure. JSON and
+  local files are enough to prove the contracts and workflow boundaries.
+- **What would production add?** Scheduler, mature-label trigger, audited
+  reference set, grouped/time-aware splits, shadow/canary, monitoring, approval
+  workflow, and incident/remediation process.
+
+---
+
+## Tests
+
+```bash
+python -m pytest -q
+```
+
+Current coverage is intentionally focused:
+
+- `tests/test_gate.py`: FPR breach rejects, tiny lift ties, clear lift can become
+  promotion-eligible, feedback audit pauses.
+- `tests/test_feedback.py`: feedback joins, `unclear` exclusion, label mapping,
+  quality flags, holdout-match exclusion.
+- `tests/test_train_candidate.py`: feedback policies, manifest row counts,
+  disabled feedback path.
+- `tests/test_activate.py`: activation guard and rollback mechanics.
+- `tests/test_predict.py`: serving uses the active registry threshold.
+- `tests/test_cli_smoke.py`: documented CLI scenarios in a temp repo.
