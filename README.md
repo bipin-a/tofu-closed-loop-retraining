@@ -7,7 +7,7 @@ workflow boundary:
 > explicit activation step can move the active pointer, and only after the gate
 > marks a candidate `promotion_eligible`.
 
-_Walkthrough video: **<add Loom/Drive/YouTube link here>**_
+_Walkthrough video: **https://youtu.be/akuu-eHCW_Q**_
 
 ## Run It
 
